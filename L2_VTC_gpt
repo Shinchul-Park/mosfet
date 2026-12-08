@@ -1,0 +1,184 @@
+import numpy as np
+import matplotlib.pyplot as plt
+
+# =====================================================
+# Device Parameters
+# =====================================================
+
+VDD = 6
+
+VTN = 0.7
+VTP = -0.7
+
+Kn = 200e-6      # A/V²
+Kp = 80e-6      # A/V²
+
+# Channel Length Modulation
+LAMBDA_N = 0.03
+LAMBDA_P = 0.05
+
+# =====================================================
+# NMOS Current
+# =====================================================
+
+def Id_nmos(Vin, Vout):
+    VGS = Vin; VDS = Vout; Vov = VGS - VTN
+    if VGS <= VTN: return 0.0
+    if VDS < Vov: return Kn * (Vov * VDS - 0.5 * VDS**2) # Linear Region
+    return (0.5 * Kn * Vov**2 *(1 + LAMBDA_N * VDS)) # Saturation Region
+
+# =====================================================
+# dIdn/dVout
+# =====================================================
+
+def dId_nmos_dVout(Vin, Vout):
+
+    VGS = Vin; VDS = Vout; Vov = VGS - VTN
+    if VGS <= VTN: return 0.0
+    if VDS < Vov: return Kn * (Vov - VDS)
+    return (0.5 * Kn * Vov**2 * LAMBDA_N)
+
+# =====================================================
+# PMOS Current
+# =====================================================
+
+def Id_pmos(Vin, Vout):
+
+    VSG = VDD - Vin; VSD = VDD - Vout; Vov = VSG - abs(VTP)
+    if VSG <= abs(VTP): return 0.0
+    if VSD < Vov: return Kp * (Vov * VSD- 0.5 * VSD**2        )
+    return (0.5 * Kp * Vov**2 *(1 + LAMBDA_P * VSD))
+
+# =====================================================
+# dIdp/dVout
+# =====================================================
+
+def dId_pmos_dVout(Vin, Vout):
+
+    VSG = VDD - Vin; VSD = VDD - Vout; Vov = VSG - abs(VTP)
+    if VSG <= abs(VTP): return 0.0
+    if VSD < Vov: return -Kp * (Vov - VSD)
+    return (-0.5 * Kp * Vov**2 *LAMBDA_P)
+
+# =====================================================
+# Newton-Raphson Solver
+# =====================================================
+
+def solve_vout(Vin, x0):
+    Vout = x0
+    for _ in range(100):
+        f = Id_nmos(Vin, Vout) - Id_pmos(Vin, Vout)
+        df = dId_nmos_dVout(Vin, Vout) - dId_pmos_dVout(Vin, Vout)
+        
+        if abs(df) < 1e-15: break
+        # Newton-Raphson step
+        step = -f / df
+        # Limit step size(deltax)
+        step = np.clip(step, -0.05, 0.05)
+        Vnew = np.clip(Vout + step, 0, VDD)
+#        Vnew = np.clip(Vout - 0.1*f/df, 0, VDD)
+        #Vnew: residue
+        if abs(Vnew - Vout) < 1e-6:
+            return Vnew
+
+        Vout = Vnew
+    return Vout
+
+#
+#        Vnew = Vout - f / df
+#
+#        # damping
+#        Vnew = 0.5 * Vout + 0.5 * Vnew
+#
+#        Vnew = np.clip(Vnew, 0, VDD)
+#
+#        if abs(Vnew - Vout) < 1e-9:
+#            return Vnew
+#
+#        Vout = Vnew
+#
+#    return Vout
+#
+# =====================================================
+# VTC Calculation
+# =====================================================
+
+Vins = np.linspace(0.0, VDD, 500)
+Vouts = []
+guess = VDD
+
+for Vin in Vins:
+    guess = solve_vout(Vin, guess)
+    Vouts.append(guess)
+Vouts = np.array(Vouts)
+
+# =====================================================
+# Gain
+# =====================================================
+
+gain = np.gradient(Vouts, Vins)
+
+# =====================================================
+# Switching Point
+# =====================================================
+
+idx = np.argmin(np.abs(Vouts - Vins))
+
+VM = Vins[idx]
+
+print(f"Switching Point VM = {VM:.3f} V")
+
+# =====================================================
+# Noise Margin Points
+# =====================================================
+
+cross = np.where(
+    np.diff(
+        np.sign(gain + 1)
+    )
+)[0]
+
+if len(cross) >= 2:
+
+    VIL = Vins[cross[0]]
+    VIH = Vins[cross[-1]]
+
+    VOL = np.min(Vouts)
+    VOH = np.max(Vouts)
+
+    NML = VIL - VOL
+    NMH = VOH - VIH
+
+    print(f"VIL = {VIL:.3f} V")
+    print(f"VIH = {VIH:.3f} V")
+    print(f"NML = {NML:.3f} V")
+    print(f"NMH = {NMH:.3f} V")
+
+# =====================================================
+# Plot VTC
+# =====================================================
+
+plt.figure(figsize=(8,6))
+plt.plot(Vins,Vouts, 'o-',linewidth=2,label='CMOS Inverter')
+plt.plot([0,VDD],[0,VDD],'--',alpha=0.5,label='Vin = Vout')
+plt.xlabel('Vin (V)')
+plt.ylabel('Vout (V)')
+plt.title('CMOS Inverter VTC (Level-1 + Lambda)')
+plt.grid(True)
+plt.legend()
+plt.xlim(0,VDD)
+plt.ylim(0,VDD)
+plt.show()
+
+# =====================================================
+# Gain Plot
+# =====================================================
+
+plt.figure(figsize=(8,4))
+plt.plot(Vins,gain,linewidth=2)
+plt.axhline(-1,color='red',linestyle='--')
+plt.xlabel('Vin (V)')
+plt.ylabel('dVout/dVin')
+plt.title('Voltage Gain')
+plt.grid(True)
+plt.show()
