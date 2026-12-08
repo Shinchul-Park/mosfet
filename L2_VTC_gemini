@@ -1,0 +1,86 @@
+import numpy as np
+import matplotlib.pyplot as plt
+
+# 1. 공정 및 회로 파라미터 설정
+VDD = 1.8
+VTN = 0.4
+VTP = -0.4
+KN = 200e-6       # mu_n * Cox * (W/L)_n
+KP = 200e-6       # mu_p * Cox * (W/L)_p
+LAMBDA_N = 0.05   # 채널 길이 변조 계수 (NMOS)
+LAMBDA_P = 0.05   # 채널 길이 변조 계수 (PMOS)
+GMIN = 1e-12      # Cutoff 영역에서 분모 0 방지용 최소 컨덕턴스
+
+def mosfet_iv_gds(vin, vout):
+    # --- NMOS 전류 및 출력 컨덕턴스 (Source=0, Gate=vin, Drain=vout) ---
+    vgs_n = vin
+    vds_n = vout
+    if vgs_n <= VTN:  # Cutoff
+        id_n, gds_n = 0.0, 0.0
+    elif vds_n < vgs_n - VTN:  # Linear
+        id_n = KN * ((vgs_n - VTN) * vds_n - 0.5 * vds_n**2) * (1 + LAMBDA_N * vds_n)
+        gds_n = KN * ((vgs_n - VTN - vds_n) * (1 + LAMBDA_N * vds_n) +
+                      ((vgs_n - VTN) * vds_n - 0.5 * vds_n**2) * LAMBDA_N)
+    else:  # Saturation
+        id_n = 0.5 * KN * (vgs_n - VTN)**2 * (1 + LAMBDA_N * vds_n)
+        gds_n = 0.5 * KN * (vgs_n - VTN)**2 * LAMBDA_N
+
+    # --- PMOS 전류 및 출력 컨덕턴스 (Source=VDD, Gate=vin, Drain=vout) ---
+    vsg_p = VDD - vin
+    vsd_p = VDD - vout
+    vtp_abs = abs(VTP)
+    if vsg_p <= vtp_abs:  # Cutoff
+        id_p, gds_p = 0.0, 0.0
+    elif vsd_p < vsg_p - vtp_abs:  # Linear
+        id_p = KP * ((vsg_p - vtp_abs) * vsd_p - 0.5 * vsd_p**2) * (1 + LAMBDA_P * vsd_p)
+        gds_p = KP * ((vsg_p - vtp_abs - vsd_p) * (1 + LAMBDA_P * vsd_p) +
+                      ((vsg_p - vtp_abs) * vsd_p - 0.5 * vsd_p**2) * LAMBDA_P)
+    else:  # Saturation
+        id_p = 0.5 * KP * (vsg_p - vtp_abs)**2 * (1 + LAMBDA_P * vsd_p)
+        gds_p = 0.5 * KP * (vsg_p - vtp_abs)**2 * LAMBDA_P
+
+    return id_n, gds_n, id_p, gds_p
+
+# 2. Vin 스윕 및 뉴턴-랩슨 반복 계산
+vin_sweep = np.linspace(0, VDD, 361)  # 5mV 간격 스윕
+vout_curve = []
+vout_guess = VDD  # 초기 추정값
+
+for vin in vin_sweep:
+    for _ in range(100):  # 최대 100회 반복
+        id_n, gds_n, id_p, gds_p = mosfet_iv_gds(vin, vout_guess)
+        
+        f = id_n - id_p               # KCL 목적 함수: f(Vout) = 0
+        df = gds_n + gds_p + GMIN     # 도함수: f'(Vout)
+        dv = -f / df                  # 뉴턴 스텝
+        
+        vout_guess = np.clip(vout_guess + dv, 0.0, VDD)
+        if abs(dv) < 1e-8:            # 수렴 조건 만족 시 종료
+            break
+    vout_curve.append(vout_guess)
+
+vout_curve = np.array(vout_curve)
+
+# 3. 주요 전압 포인트(VM, VIL, VIH) 추출
+dvout_dvin = np.gradient(vout_curve, vin_sweep)
+vm_idx = np.argmin(np.abs(vin_sweep - vout_curve))
+vil_idx = np.argmin(np.abs(dvout_dvin[:vm_idx] + 1.0))
+vih_idx = vm_idx + np.argmin(np.abs(dvout_dvin[vm_idx:] + 1.0))
+
+print(f"VM  = {vin_sweep[vm_idx]:.3f} V")
+print(f"VIL = {vin_sweep[vil_idx]:.3f} V (NML = {vin_sweep[vil_idx]:.3f} V)")
+print(f"VIH = {vin_sweep[vih_idx]:.3f} V (NMH = {VDD - vin_sweep[vih_idx]:.3f} V)")
+
+# 4. VTC 그래프 출력
+plt.figure(figsize=(7, 5))
+plt.plot(vin_sweep, vout_curve, label='VTC Curve ($V_{out}$)', linewidth=2)
+plt.plot(vin_sweep, vin_sweep, '--', color='gray', label='$V_{in} = V_{out}$')
+plt.scatter([vin_sweep[vm_idx], vin_sweep[vil_idx], vin_sweep[vih_idx]],
+            [vout_curve[vm_idx], vout_curve[vil_idx], vout_curve[vih_idx]], color='red', zorder=5)
+plt.title('CMOS Inverter VTC (Newton-Raphson Simulation)')
+plt.xlabel('$V_{in}$ [V]')
+plt.ylabel('$V_{out}$ [V]')
+plt.grid(True, linestyle=':')
+plt.legend()
+plt.tight_layout()
+plt.show()
