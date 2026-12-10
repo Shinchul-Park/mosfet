@@ -1,0 +1,147 @@
+"""MOS capacitor surface potential solved using a damped Newton method.
+Transcribed and reconstructed from the attached presentation screenshots.
+"""
+import numpy as np
+import matplotlib.pyplot as plt
+
+# 1. Physical constants and device parameters (cm-based units)
+q = 1.602192e-19
+kB = 1.38065e-23
+T = 300.0
+VT = kB * T / q
+ni = 1.075e10
+Nc = 2.85665e19
+Phi_m = 4.3
+chi = 4.05
+Na = 1.5e18
+tox = 1.2e-7
+phi_n = 0.0
+eps0 = 8.854187817e-14
+eps_si = 11.7 * eps0
+eps_ox = 3.9 * eps0
+
+# 2. Bulk potential, flatband voltage, oxide capacitance
+Cox = eps_ox / tox
+Ec_minus_Ei = VT * np.log(Nc / ni)
+phi_inf = -VT * np.arcsinh(Na / (2.0 * ni))
+Vfb = Phi_m - chi - Ec_minus_Ei + phi_inf
+
+# 3. Semiconductor surface charge and derivative
+def charge_term(phi_s, phi_n):
+    term_hole = np.exp(-phi_inf / VT) * (np.exp(-phi_s / VT) - 1.0 + phi_s / VT)
+    term_electron = np.exp(phi_inf / VT) * np.exp(-phi_n / VT) * (
+        np.exp(phi_s / VT) - 1.0 - phi_s / VT
+    )
+    return term_hole + term_electron
+
+
+def Qs(phi_s, phi_n):
+    F = charge_term(phi_s, phi_n)
+    prefactor = 2.0 * eps_si * kB * T * ni
+    #return -np.sqrt(prefactor * max(F, 0.0))
+    return(-np.sign(phi_s)*np.sqrt(prefactor*max(F,0.0)))
+
+def dQs_dphi(phi_s, phi_n):
+    F = charge_term(phi_s, phi_n)
+    dF = (
+        np.exp(-phi_inf / VT) * (1.0 - np.exp(-phi_s / VT))
+        + np.exp(phi_inf / VT) * np.exp(-phi_n / VT) * (np.exp(phi_s / VT) - 1.0)
+    ) / VT
+    prefactor = 2.0 * eps_si * kB * T * ni
+    if F <= 1e-25:
+        # Central finite difference near the flatband singular expression.
+        h = 1e-7
+        return (Qs(phi_s + h, phi_n) - Qs(phi_s - h, phi_n)) / (2 * h)
+    return -0.5 * np.sqrt(prefactor) * dF / np.sqrt(F)
+
+# 4. MOS equation and its sensitivity
+def mos_equation(phi_s, VG, phi_n):
+    return -Qs(phi_s, phi_n) / Cox + phi_s - VG + Vfb
+
+
+def mos_derivative(phi_s, phi_n):
+    return -dQs_dphi(phi_s, phi_n) / Cox + 1.0
+
+# 5. Newton iteration with bounded updates
+def solve_surface_potential(VG, phi_n=0.0, initial_guess=0.6):
+    phi_s = initial_guess
+    tolerance = 1e-9
+    max_iteration = 100
+    max_update = VT
+    for iteration in range(1, max_iteration + 1):
+        function_value = mos_equation(phi_s, VG, phi_n)
+        sensitivity = mos_derivative(phi_s, phi_n)
+        if not np.isfinite(sensitivity) or abs(sensitivity) < 1e-20:
+            raise ArithmeticError(f'Invalid Newton derivative at VG={VG}')
+        update = np.clip(-function_value / sensitivity, -max_update, max_update)
+        phi_new = phi_s + update
+        if abs(phi_new - phi_s) < tolerance:
+            return phi_new, iteration
+        phi_s = phi_new
+    raise RuntimeError(f'Newton method did not converge at VG={VG}')
+
+# 6. Gate-voltage sweep and plot
+if __name__ == '__main__':
+    VG_values = np.linspace(0.0, 2.0, 101)
+    phi_s_values = []
+    initial_guess = 0.6
+    for VG in VG_values:
+        phi_s, iteration = solve_surface_potential(VG, phi_n, initial_guess)
+        phi_s_values.append(phi_s)
+        initial_guess = phi_s
+
+    print('Thermal voltage =', VT, 'V')
+    print('Bulk potential =', phi_inf, 'V')
+    print('Flatband voltage =', Vfb, 'V')
+    print('\nCalculated surface potentials:')
+    for VG_check in [0.0, 0.5, 1.0]:
+        index = np.argmin(np.abs(VG_values - VG_check))
+        print(f'VG = {VG_values[index]:.1f} V, phi_s = {phi_s_values[index]:.6f} V')
+
+    plt.figure(figsize=(7, 6))
+    plt.plot(VG_values, phi_s_values, marker='o', markersize=3)
+    plt.xlabel('Gate voltage (V)')
+    plt.ylabel('Surface potential (V)')
+    plt.xlim(0.0, 2.0)
+    plt.grid()
+    plt.tight_layout()
+    plt.savefig('MOS_surface_potential.png', dpi=300)
+    plt.show()
+
+# ==========================================================
+# 7. Plot d(phi)/dx at surface vs Surface Potential
+# ==========================================================
+
+# Surface potential range
+phi_s_range = np.linspace(-0.4, 2.0, 1001)
+
+# Calculate surface electric field (V/cm)
+dphi_dx = np.array([
+    -Qs(phi_s, phi_n) / eps_si
+    for phi_s in phi_s_range
+])
+
+# Plot
+plt.figure(figsize=(9, 6))
+
+plt.plot(    phi_s_range,    np.abs(dphi_dx),    linewidth=2,    label='Total')
+plt.axvline(    x=2 * abs(phi_inf),    color='red',    linestyle='--',    label='Strong inversion')
+
+plt.xlabel('Surface potential (V)')
+plt.ylabel('d(phi)/dx at surface (V/cm)')
+
+plt.xlim(-0.4, 2.0)
+plt.ylim(1e3, 1e7)
+
+plt.yscale('log')
+plt.grid(True, which='major', alpha=0.6)
+
+plt.legend()
+plt.tight_layout()
+
+plt.savefig(
+    'MOS_surface_field.png',
+    dpi=300
+)
+
+plt.show()
