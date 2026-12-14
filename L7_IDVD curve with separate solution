@@ -1,0 +1,184 @@
+"""Reconstructed from code screenshots in test.pptx (3 slides).
+MOSFET charge-sheet / drift-diffusion ID-VD simulation.
+Some screenshot symbols were ambiguous; review parameters before research use.
+"""
+# HW#7
+import numpy as np
+import matplotlib.pyplot as plt
+from scipy.sparse import lil_matrix
+from scipy.sparse.linalg import spsolve
+
+# 1. set physical constants
+q = 1.602192e-19
+kB = 1.38065e-23
+T = 300.0
+VT = kB * T / q
+ni = 1.075e10
+Nc = 2.85665e19
+chi = 4.05
+Phi_m = 4.03
+Na = 1.0e18
+tox = 1.2e-7
+mu_n = 300.0
+LG = 1.0e-4
+W = 1.0e-4
+VS = 0.0
+eps0 = 8.854187817e-14
+eps_si = 11.7 * eps0
+eps_ox = 3.9 * eps0
+
+# 2. Calculate mos reference quantities
+Cox = eps_ox / tox
+Ec_minus_Ei = VT * np.log(Nc / ni)
+phi_inf = -VT * np.arcsinh(Na / (2.0 * ni))
+Vfb = Phi_m - chi - Ec_minus_Ei + phi_inf
+
+# 3. calcuate surface electron sheet charge Qs(phi_s, phi_n) (x-axis)
+def charge_term(phi_s, phi_n):
+    hole_term = np.exp(-phi_inf / VT) * (np.exp(-phi_s / VT) - 1.0 + phi_s / VT)
+    electron_term = np.exp(phi_inf / VT) * np.exp(-phi_n / VT) * (np.exp(phi_s / VT) - 1.0 - phi_s / VT)
+    return hole_term + electron_term
+
+def Qs(phi_s, phi_n):
+    F = max(charge_term(phi_s, phi_n), 0.0)
+    return -np.sqrt(2.0 * eps_si * kB * T * ni * F)
+
+
+def dQs_dphi(phi_s, phi_n):
+    F = max(charge_term(phi_s, phi_n), 1e-300)
+    dF = (np.exp(-phi_inf / VT) * (1.0 - np.exp(-phi_s / VT))
+          + np.exp(phi_inf / VT) * np.exp(-phi_n / VT) * (np.exp(phi_s / VT) - 1.0)) / VT
+    prefactor = 2.0 * eps_si * kB * T * ni
+    return -0.5 * np.sqrt(prefactor) * dF / np.sqrt(F)
+
+# L4 Solve the mos equation with newton raphson
+def solve_phi_s(VG, phi_n, initial_guess=1.6):
+    phi_s = initial_guess
+    for _ in range(100):
+        f = -Qs(phi_s, phi_n) / Cox + phi_s - VG + Vfb
+        derivative = -dQs_dphi(phi_s, phi_n) / Cox + 1.0
+        update = np.clip(-f / derivative, -0.1, 0.1)
+        phi_new = max(phi_s + update, 1e-8)
+        if abs(phi_new - phi_s) < 1e-9:
+            return phi_new
+        phi_s = phi_new
+    return phi_s
+
+# L5 electrical field in the semiconductor(z-axis)
+def Ez(phi_bar, phi_n):
+    F = max(charge_term(phi_bar, phi_n), 1e-300)
+    return np.sqrt(2.0 * kB * T * ni * F / eps_si)
+
+# L5 electron sheet charge Qn with phi_bar ~0, Zi should be sufficiently large
+def calculate_Qn(phi_s, phi_n, number_of_points=300):
+    delta = 1e-6
+    if phi_s <= delta:
+        return -1e-30
+    phi_values = np.linspace(delta, phi_s, number_of_points)
+    electron_density = ni * np.exp(phi_inf / VT) * np.exp((phi_values - phi_n) / VT)
+    electric_field = np.array([Ez(phi, phi_n) for phi in phi_values])
+    integral = np.trapezoid(electron_density / electric_field, phi_values)
+    return -q * integral
+
+# 4. solve the electron continuity equation in real space
+def solve_continuity(Qn, VD, dx):
+    Nx = len(Qn)
+    A = lil_matrix((Nx, Nx))            # spare matrix
+    b = np.zeros(Nx)
+    A[0, 0] = 1.0                       # source boundary condition
+    b[0] = VS
+    A[-1, -1] = 1.0                     # drain boundary condition
+    b[-1] = VD
+    for i in range(1, Nx - 1):          # internal nodes
+        left = Qn[i - 1] * mu_n / dx
+        right = Qn[i] * mu_n / dx
+        A[i, i - 1] = left
+        A[i, i] = -(left + right)
+        A[i, i + 1] = right
+    return spsolve(A.tocsr(), b)
+# convert to CSR format
+# A=A.tocsr()
+# solve A*phi_n=b
+# phi_n_new=spsolve(A,b)
+# return phi_n_new
+
+# 5. self-consistent iteration and drain-current calculation
+def solve_device(VG, VD, Nx=61, initial_phi_n=None, previous_VD=0.0):
+    x = np.linspace(0.0, LG, Nx)
+    dx = x[1] - x[0]
+    if initial_phi_n is None:           # initial quasi-fermi potential
+        phi_n = np.linspace(VS, VD, Nx)
+    else:
+        phi_n = initial_phi_n + (VD - previous_VD) * x / LG         # use previous VD solution as the next initial guess
+    phi_n[0], phi_n[-1] = VS, VD
+    phi_s = np.ones(Nx)                 # initial surface potential guess
+    tolerance = 1e-6
+    max_iteration = 200
+    relaxation = 0.25                   # under-relaxation
+    converged = False
+    for iteration in range(1, max_iteration + 1):
+        Qn = np.zeros(Nx)               # phi_n -> phi_s -> Qn
+        for i in range(Nx):
+            phi_s[i] = solve_phi_s(VG, phi_n[i], phi_s[i])
+            Qn[i] = calculate_Qn(phi_s[i], phi_n[i])
+        phi_n_target = solve_continuity(Qn, VD, dx)                 # Qn -> new phi_n
+        phi_n_new = phi_n + relaxation * (phi_n_target - phi_n)     # under relaxation
+        phi_n_new[0], phi_n_new[-1] = VS, VD
+        error = np.max(np.abs(phi_n_new - phi_n))
+        phi_n = phi_n_new
+        if error < tolerance:
+            converged = True
+            break
+    Qn = np.zeros(Nx)                   # recalcuation Qn after convergence
+    for i in range(Nx):
+        phi_s[i] = solve_phi_s(VG, phi_n[i], phi_s[i])
+        Qn[i] = calculate_Qn(phi_s[i], phi_n[i])
+    
+    # calcuateion drain current
+    if VD == 0.0:
+        ID = 0.0
+    else:
+        Jn_segments = Qn[:-1] * mu_n * np.diff(phi_n) / dx
+        ID = -np.mean(Jn_segments) * W                      # elctron current is negative, drain current is reported as positive
+    return ID, phi_n, phi_s, Qn, iteration, converged
+
+# 6. sweep Vg and VD and draw the IDVD curves
+# gate voltage used for the curves
+def main():
+    VG_values = np.arange(0.4, 1.1, 0.1)
+    plt.figure(figsize=(7, 6))
+    for VG in VG_values:
+        VD_max = VG - 0.2                                   # to reproduce the range shown in the lecture figure
+        VD_values = np.arange(0.0, VD_max + 0.05, 0.1)
+        ID_values = []
+        previous_phi_n = None
+        previous_VD = 0.0
+        for VD in VD_values:
+            if VD == 0.0:
+                ID_values.append(0.0)
+                previous_phi_n = np.zeros(61)
+                continue
+            ID, phi_n, phi_s, Qn, iterations, converged = solve_device(
+                VG, VD, Nx=61, initial_phi_n=previous_phi_n, previous_VD=previous_VD
+            )
+            
+            if not converged:
+                print(f'Not converged: VG = {VG:.1f} V, VD = {VD:.1f} V')
+                break
+            ID_values.append(ID)
+            previous_phi_n = phi_n.copy()
+            previous_VD = VD
+            print(f'VG = {VG:.1f} V, VD = {VD:.1f} V, ID = {ID:.6e} A, iterations = {iterations}')
+        plt.plot(VD_values[:len(ID_values)], ID_values, marker='o', markersize=4,
+                 label=f'VG = {VG:.1f} V')
+    plt.xlabel('Drain voltage (V)')
+    plt.ylabel('Drain current (A)')
+    plt.grid()
+    plt.legend(fontsize=6, ncol=2)
+    plt.tight_layout()
+    plt.savefig('id_vd_curves.png', dpi=200)
+    plt.show()
+
+
+if __name__ == '__main__':
+    main()
