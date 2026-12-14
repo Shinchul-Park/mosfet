@@ -33,7 +33,7 @@ Ec_minus_Ei = VT * np.log(Nc / ni)
 phi_inf = -VT * np.arcsinh(Na / (2.0 * ni))
 Vfb = Phi_m - chi - Ec_minus_Ei + phi_inf
 
-# 3. calcuate surface electron sheet charge Qs(phi_s, phi_n) (x-axis)
+# 3. calcuate surface electron sheet charge Qs(phi_s, phi_n, x-axis)
 def charge_term(phi_s, phi_n):
     hole_term = np.exp(-phi_inf / VT) * (np.exp(-phi_s / VT) - 1.0 + phi_s / VT)
     electron_term = np.exp(phi_inf / VT) * np.exp(-phi_n / VT) * (np.exp(phi_s / VT) - 1.0 - phi_s / VT)
